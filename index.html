@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>四子棋完美分析｜Connect Four Solver</title>
+<meta name="description" content="Connect Four 四子棋完美求解分析：Negamax＋Alpha-Beta＋置換表（transposition table）逐欄評分、威脅偵測、對弈與分析模式。">
+<style>
+:root{--bg:#0d1526;--panel:#16233d;--panel2:#1d2f52;--ink:#eaf1ff;--muted:#a3b6d9;--accent:#ffd166;--p1:#ff5964;--p2:#ffd23f;--good:#57e389;--bad:#ff8fa3;--draw:#9db4d8}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header,main,footer{max-width:900px;margin:0 auto;padding:14px 16px}
+h1{font-size:1.55rem;margin:.2em 0}
+.sub{color:var(--muted);margin:.2em 0 10px}
+.panel{background:var(--panel);border:1px solid #2a4070;border-radius:14px;padding:14px;margin:12px 0}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,select,input[type=text]{font:inherit;border-radius:10px;border:1px solid #3a5796;background:var(--panel2);color:var(--ink);padding:8px 14px;min-height:44px}
+button{cursor:pointer}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.active{background:#7a5a16;border-color:var(--accent)}
+label{display:inline-flex;gap:6px;align-items:center;min-height:44px}
+#status{font-size:1.08rem;min-height:1.6em;color:var(--accent)}
+.board-wrap{max-width:min(96vw,540px);margin:0 auto}
+.col-scores{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:4px}
+.col-score{text-align:center;font-size:.78rem;border-radius:8px;padding:4px 1px;background:var(--panel2);min-height:3.2em;display:flex;flex-direction:column;justify-content:center}
+.col-score.win{color:var(--good);outline:1px solid var(--good)}
+.col-score.loss{color:var(--bad)}
+.col-score.draw{color:var(--draw)}
+.col-score.best{outline:2px solid var(--accent)}
+.col-score .bar{height:5px;border-radius:3px;background:#33477a;margin-top:3px;overflow:hidden}
+.col-score .bar i{display:block;height:100%;background:currentColor}
+.col-btns{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:4px}
+.col-btns button{padding:4px 0;font-size:1rem}
+.col-btns button.threat{border-color:var(--bad);color:var(--bad)}
+.col-btns button.winning{border-color:var(--good);color:var(--good)}
+.board{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;background:#1b3a8f;border:3px solid #2a55c4;border-radius:12px;padding:8px}
+.cell{aspect-ratio:1;border-radius:50%;background:#0d1526;box-shadow:inset 0 2px 6px #000c;position:relative}
+.cell.p1{background:radial-gradient(circle at 35% 30%,#ff9aa2,var(--p1))}
+.cell.p2{background:radial-gradient(circle at 35% 30%,#ffe98a,var(--p2))}
+.cell.last{outline:3px solid #fff;outline-offset:-3px}
+.cell.win-cell{outline:3px solid var(--good);outline-offset:-3px;animation:pulse .7s ease infinite alternate}
+@keyframes pulse{from{transform:scale(1)}to{transform:scale(1.1)}}
+.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:.88rem;margin-top:8px}
+ol.history{display:flex;flex-wrap:wrap;gap:4px 14px;padding-left:1.4em;margin:.4em 0}
+footer{color:var(--muted);font-size:.85rem;border-top:1px solid #2a4070}
+@media (prefers-reduced-motion:reduce){.cell.win-cell{animation:none}}
+</style>
+</head>
+<body>
+<header>
+<h1>🔴 四子棋完美分析 🟡</h1>
+<p class="sub">Connect Four Solver — 以位元棋盤（bitboard）Negamax＋Alpha-Beta 剪枝＋置換表進行完美求解：空格 ≤ 20 時逐欄給出確切勝／和／敗與終局步數；開局階段則以深度搜尋＋啟發式評估估計，並明確標示「估計」。支援與 AI 對弈及雙人分析模式、威脅偵測與棋譜匯入。</p>
+</header>
+<main>
+<section class="panel" aria-label="對局">
+<div class="controls" role="group" aria-label="模式">
+<button id="modePlay" type="button" class="active">🤖 對弈模式（你先手）</button>
+<button id="modeAnalysis" type="button">🔍 分析模式（雙人擺棋）</button>
+<label>AI 難度
+<select id="difficulty">
+<option value="easy">簡單（深度 4＋失誤）</option>
+<option value="medium" selected>中等（迭代加深至深度 9）</option>
+<option value="hard">困難（迭代加深至深度 13＋殘局完美解）</option>
+</select></label>
+</div>
+<div class="controls" style="margin-top:8px">
+<button id="newGame" type="button">🔄 新對局</button>
+<button id="undo" type="button">↩️ 悔棋</button>
+<button id="analyze" type="button">📊 重新分析逐欄分數</button>
+<label>匯入棋譜（欄位 1–7）<input type="text" id="importMoves" size="14" placeholder="例：443532" inputmode="numeric"></label>
+<button id="importBtn" type="button">匯入</button>
+</div>
+<p id="status" role="status" aria-live="polite"></p>
+<div class="board-wrap">
+<div class="col-scores" id="colScores" aria-label="逐欄分析分數"></div>
+<div class="col-btns" id="colBtns"></div>
+<div class="board" id="board" aria-label="四子棋棋盤"></div>
+</div>
+<div class="legend">
+<span>🔴 你／先手</span><span>🟡 AI／後手</span>
+<span style="color:var(--good)">▼ 綠色＝立即獲勝欄</span>
+<span style="color:var(--bad)">▼ 紅色＝對手威脅，必須阻擋</span>
+<span>★＝最佳欄</span>
+</div>
+</section>
+<section class="panel" aria-label="分析說明">
+<h2 style="margin:.2em 0">棋譜與分析</h2>
+<ol class="history" id="history"></ol>
+<p id="analysisText" class="sub"></p>
+<details>
+<summary>求解器原理</summary>
+<p>棋盤以 49 位元 bitboard 表示（每欄 7 位元，含哨兵位），四連判定用位移 AND 運算一次完成。完美求解採 Negamax＋Alpha-Beta 剪枝，置換表以（全棋盤遮罩，當前玩家棋子）為鍵儲存確切值／上下界；著法以中央優先排序，並套用「非敗著法」剪枝：對手有立即獲勝威脅時只考慮阻擋欄，雙重威脅直接判敗。分數正值為當前玩家必勝，絕對值越大代表越快終局（分數 = 空格數 − 終局所需步數 + 1）。</p>
+<p>空格 &gt; 20 時完整求解成本過高，改以深度受限搜尋（四連視窗計分、中央控制、威脅加權）估計，分數標示為「估計」；進入空格 ≤ 20 的殘局後自動切換為完美解。若求解節點超過上限亦會退回估計並標示，絕不把估計冒充完美解。</p>
+</details>
+</section>
+</main>
+<footer>
+<p>免責聲明：本網站為非營利教育與娛樂用途；標示「估計」的分數為啟發式搜尋結果，不保證為完美著法，標示「完美解」者則為完整搜尋證明。所有運算皆在本機瀏覽器完成，不蒐集任何個人資料。</p>
+</footer>
+<script>
+(function(){
+'use strict';
+var ROWS=6,COLS=7,P1=1,P2=2;
+var ORDER=[3,2,4,1,5,0,6]; // centre-first move ordering
+var EXACT_EMPTY_LIMIT=20;
+var NODE_LIMIT=400000;
+var DIFF={easy:{depth:4,blunder:0.3,nodeBudget:20000},medium:{depth:9,blunder:0,nodeBudget:60000},hard:{depth:13,blunder:0,nodeBudget:160000}};
+var rng=Math.random;
+
+// Board: array of 6 rows (top first), each 7 cells: 0 empty, 1 / 2 players.
+function emptyBoard(){var b=[];for(var r=0;r<ROWS;r++)b.push([0,0,0,0,0,0,0]);return b;}
+function cloneBoard(b){return b.map(function(row){return row.slice();});}
+function opponent(p){return p===P1?P2:P1;}
+function legalColumns(board){
+  var out=[];for(var c=0;c<COLS;c++)if(board[0][c]===0)out.push(c);return out;
+}
+function dropRow(board,col){
+  for(var r=ROWS-1;r>=0;r--)if(board[r][col]===0)return r;
+  return -1;
+}
+function drop(board,col,player){
+  var r=dropRow(board,col);
+  if(r<0)return null;
+  var nb=cloneBoard(board);nb[r][col]=player;
+  return nb;
+}
+function countStones(board){
+  var n=0;for(var r=0;r<ROWS;r++)for(var c=0;c<COLS;c++)if(board[r][c])n++;
+  return n;
+}
+function winningCells(board){
+  var dirs=[[0,1],[1,0],[1,1],[1,-1]];
+  for(var r=0;r<ROWS;r++)for(var c=0;c<COLS;c++){
+    var v=board[r][c];if(!v)continue;
+    for(var d=0;d<4;d++){
+      var cells=[[r,c]],ok=true;
+      for(var k=1;k<4;k++){
+        var rr=r+dirs[d][0]*k,cc=c+dirs[d][1]*k;
+        if(rr<0||rr>=ROWS||cc<0||cc>=COLS||board[rr][cc]!==v){ok=false;break;}
+        cells.push([rr,cc]);
+      }
+      if(ok)return {player:v,cells:cells};
+    }
+  }
+  return null;
+}
+function winner(board){var w=winningCells(board);return w?w.player:0;}
+function isFull(board){return countStones(board)===ROWS*COLS;}
+function boardFromMoves(moves){
+  var board=emptyBoard(),player=P1;
+  for(var i=0;i<moves.length;i++){
+    var nb=drop(board,moves[i],player);
+    if(!nb)return null;
+    board=nb;player=opponent(player);
+  }
+  return board;
+}
+function parseMoveString(str){
+  var s=String(str||'').replace(/[^1-7]/g,'');
+  if(!s)return null;
+  return s.split('').map(function(ch){return +ch-1;});
+}
+// Columns where `player` wins immediately by dropping there.
+function winningMoves(board,player){
+  return legalColumns(board).filter(function(c){
+    var nb=drop(board,c,player);
+    return nb&&winner(nb)===player;
+  });
+}
+// Threat report for the side to move.
+function threats(board,player){
+  var mine=winningMoves(board,player);
+  var theirs=winningMoves(board,opponent(player));
+  return {winning:mine,mustBlock:theirs,doubleThreat:theirs.length>=2&&mine.length===0};
+}
+
+// ---- Bitboard solver ----
+// Bit layout: bit (col*7 + rowFromBottom), rowFromBottom 0..5, bit 6 = sentinel.
+function toBitboard(board,player){
+  var mask=0n,pos=0n;
+  for(var c=0;c<COLS;c++)for(var r=0;r<ROWS;r++){
+    var v=board[r][c];if(!v)continue;
+    var bit=1n<<BigInt(c*7+(ROWS-1-r));
+    mask|=bit;
+    if(v===player)pos|=bit;
+  }
+  return {mask:mask,pos:pos};
+}
+function bbHasWon(pos){
+  var shifts=[1n,7n,6n,8n];
+  for(var i=0;i<4;i++){
+    var m=pos&(pos>>shifts[i]);
+    if(m&(m>>(shifts[i]*2n)))return true;
+  }
+  return false;
+}
+function bbCanPlay(mask,col){
+  return (mask&(1n<<BigInt(col*7+5)))===0n;
+}
+function bbMoveBit(mask,col){
+  // lowest empty cell in column: (mask + bottom) & columnMask
+  var bottom=1n<<BigInt(col*7);
+  var columnMask=0x3fn<<BigInt(col*7);
+  return (mask+bottom)&columnMask;
+}
+function bbWinningColumns(pos,mask){
+  var out=[];
+  for(var c=0;c<COLS;c++){
+    if(!bbCanPlay(mask,c))continue;
+    if(bbHasWon(pos|bbMoveBit(mask,c)))out.push(c);
+  }
+  return out;
+}
+
+// Exact negamax with alpha-beta + transposition table.
+// Score: >0 side to move wins, <0 loses, 0 draw; |score| = empties-pliesToEnd+1.
+function solveExact(board,player,nodeLimit){
+  var bb=toBitboard(board,player);
+  var empties=ROWS*COLS-countStones(board);
+  var tt=new Map(),nodes=0,limit=nodeLimit||NODE_LIMIT;
+  function negamax(pos,mask,empty,alpha,beta){
+    nodes++;
+    if(nodes>limit)throw new Error('node-limit');
+    if(empty===0)return 0;
+    // Immediate win available?
+    for(var i=0;i<COLS;i++){
+      var c=ORDER[i];
+      if(bbCanPlay(mask,c)&&bbHasWon(pos|bbMoveBit(mask,c)))return empty; // win in 1
+    }
+    // Non-losing-move pruning: opponent threats restrict our options.
+    var oppPos=mask^pos;
+    var oppWins=bbWinningColumns(oppPos,mask);
+    if(oppWins.length>=2)return -(empty-1); // double threat: lose in 2
+    var candidates=oppWins.length===1?oppWins:ORDER;
+    var alphaOrig=alpha;
+    var key=(mask<<49n)|pos;
+    var hit=tt.get(key);
+    if(hit){
+      if(hit.flag===0)return hit.value;
+      if(hit.flag===1)alpha=Math.max(alpha,hit.value);
+      else beta=Math.min(beta,hit.value);
+      if(alpha>=beta)return hit.value;
+    }
+    var best=-Infinity;
+    for(var j=0;j<candidates.length;j++){
+      var col=candidates[j];
+      if(!bbCanPlay(mask,col))continue;
+      var bit=bbMoveBit(mask,col);
+      var score=-negamax(oppPos,mask|bit,empty-1,-beta,-alpha);
+      if(score>best)best=score;
+      if(best>alpha)alpha=best;
+      if(alpha>=beta)break;
+    }
+    var flag=best<=alphaOrig?2:(best>=beta?1:0);
+    tt.set(key,{value:best,flag:flag});
+    return best;
+  }
+  try{
+    var score=negamax(bb.pos,bb.mask,empties,-(empties+1),empties+1);
+    return {score:score,nodes:nodes,exact:true,ttSize:tt.size};
+  }catch(e){
+    if(e.message==='node-limit')return {score:null,nodes:nodes,exact:false,ttSize:tt.size};
+    throw e;
+  }
+}
+function scoreToOutcome(score,empties){
+  if(score>0)return {outcome:'win',plies:empties-score+1};
+  if(score<0)return {outcome:'loss',plies:empties+score+1};
+  return {outcome:'draw',plies:empties};
+}
+
+// ---- Heuristic depth-limited search (opening / estimate) ----
+// Flat board (index r*7+c) with in-place make/unmake for speed.
+var WINDOWS=[];
+(function(){
+  var dirs=[[0,1],[1,0],[1,1],[1,-1]];
+  for(var r=0;r<ROWS;r++)for(var c=0;c<COLS;c++)for(var d=0;d<4;d++){
+    var cells=[],ok=true;
+    for(var k=0;k<4;k++){
+      var rr=r+dirs[d][0]*k,cc=c+dirs[d][1]*k;
+      if(rr<0||rr>=ROWS||cc<0||cc>=COLS){ok=false;break;}
+      cells.push(rr*COLS+cc);
+    }
+    if(ok)WINDOWS.push(cells);
+  }
+})();
+var CENTRE_W=[0,3,6,9,6,3,0];
+function evaluateFlat(b,player){
+  var opp=opponent(player),score=0;
+  for(var i=0;i<42;i++){
+    var v=b[i];
+    if(v===player)score+=CENTRE_W[i%COLS];
+    else if(v===opp)score-=CENTRE_W[i%COLS];
+  }
+  for(var w=0;w<WINDOWS.length;w++){
+    var win=WINDOWS[w],mine=0,theirs=0,empty=0;
+    for(var k=0;k<4;k++){
+      var v2=b[win[k]];
+      if(v2===player)mine++;else if(v2===opp)theirs++;else empty++;
+    }
+    if(mine&&theirs)continue;
+    if(mine===3)score+=60;
+    else if(mine===2&&empty===2)score+=8;
+    else if(theirs===3)score-=70;
+    else if(theirs===2&&empty===2)score-=8;
+  }
+  return score;
+}
+function evaluate(board,player){
+  var w=winner(board);
+  if(w)return w===player?100000:-100000;
+  var b=new Array(42);
+  for(var r=0;r<ROWS;r++)for(var c=0;c<COLS;c++)b[r*COLS+c]=board[r][c];
+  return evaluateFlat(b,player);
+}
+var DIRS4=[[0,1],[1,0],[1,1],[1,-1]];
+function winThrough(b,r,c,player){
+  var dirs=DIRS4;
+  for(var d=0;d<4;d++){
+    var n=1;
+    for(var sgn=-1;sgn<=1;sgn+=2){
+      var rr=r+dirs[d][0]*sgn,cc=c+dirs[d][1]*sgn;
+      while(rr>=0&&rr<ROWS&&cc>=0&&cc<COLS&&b[rr*COLS+cc]===player){
+        n++;rr+=dirs[d][0]*sgn;cc+=dirs[d][1]*sgn;
+      }
+    }
+    if(n>=4)return true;
+  }
+  return false;
+}
+function searchDepth(board,player,depth,nodeLimit){
+  var b=new Array(42),heights=[0,0,0,0,0,0,0],stones=0;
+  for(var r=0;r<ROWS;r++)for(var c=0;c<COLS;c++){
+    b[r*COLS+c]=board[r][c];
+    if(board[r][c]){heights[c]++;stones++;}
+  }
+  var nodes=0;
+  function negamax(side,d,alpha,beta,lastR,lastC,filled){
+    nodes++;
+    if(nodeLimit&&nodes>nodeLimit)throw new Error('node-limit');
+    if(lastC>=0&&winThrough(b,lastR,lastC,opponent(side)))return -100000-d;
+    if(filled>=42)return 0;
+    if(d===0)return evaluateFlat(b,side);
+    var best=-Infinity;
+    for(var i=0;i<COLS;i++){
+      var col=ORDER[i];
+      if(heights[col]>=ROWS)continue;
+      var row=ROWS-1-heights[col];
+      b[row*COLS+col]=side;heights[col]++;
+      var s=-negamax(opponent(side),d-1,-beta,-alpha,row,col,filled+1);
+      b[row*COLS+col]=0;heights[col]--;
+      if(s>best)best=s;
+      if(best>alpha)alpha=best;
+      if(alpha>=beta)break;
+    }
+    return best;
+  }
+  var bestCol=null,bestScore=-Infinity,scores={};
+  try{
+    for(var i=0;i<COLS;i++){
+      var col=ORDER[i];
+      if(heights[col]>=ROWS){scores[col]=null;continue;}
+      var row=ROWS-1-heights[col];
+      b[row*COLS+col]=player;heights[col]++;
+      var s=-negamax(opponent(player),depth-1,-Infinity,Infinity,row,col,stones+1);
+      b[row*COLS+col]=0;heights[col]--;
+      scores[col]=s;
+      if(s>bestScore){bestScore=s;bestCol=col;}
+    }
+  }catch(e){
+    if(e.message==='node-limit')return null;
+    throw e;
+  }
+  return {bestCol:bestCol,score:bestScore,scores:scores,nodes:nodes,depth:depth};
+}
+
+// Iterative deepening under a node budget: returns the deepest completed
+// search, so opening positions stay responsive while quieter positions
+// (fewer legal columns) are searched deeper.
+function searchIterative(board,player,maxDepth,nodeBudget){
+  var budget=nodeBudget||90000,used=0,result=null;
+  for(var d=4;d<=maxDepth;d++){
+    var r=searchDepth(board,player,d,budget-used);
+    if(!r)break;
+    result=r;used+=r.nodes;
+    if(used>=budget)break;
+    if(Math.abs(result.score)>90000)break; // forced win/loss found
+  }
+  if(!result)result=searchDepth(board,player,4);
+  result.totalNodes=used;
+  return result;
+}
+
+// Per-column analysis. Exact when empties <= limit (and solver finishes),
+// otherwise depth-limited estimate. Score is from `player`'s perspective.
+function columnScores(board,player,opts){
+  opts=opts||{};
+  var empties=ROWS*COLS-countStones(board);
+  var exactWanted=empties<=EXACT_EMPTY_LIMIT&&!opts.forceEstimate;
+  var results=[];
+  var heuristic=null;
+  if(!exactWanted)heuristic=searchIterative(board,player,opts.depth||11,opts.nodeBudget||90000);
+  for(var c=0;c<COLS;c++){
+    if(board[0][c]!==0){results.push({col:c,legal:false});continue;}
+    var nb=drop(board,c,player);
+    if(winner(nb)===player){
+      results.push({col:c,legal:true,score:empties,outcome:'win',plies:1,exact:true});
+      continue;
+    }
+    if(isFull(nb)){
+      results.push({col:c,legal:true,score:0,outcome:'draw',plies:1,exact:true});
+      continue;
+    }
+    if(exactWanted){
+      var solved=solveExact(nb,opponent(player),opts.nodeLimit);
+      if(solved.exact){
+        var score=-solved.score;
+        var oc=scoreToOutcome(score,empties);
+        results.push({col:c,legal:true,score:score,outcome:oc.outcome,plies:oc.plies,exact:true,nodes:solved.nodes});
+        continue;
+      }
+      // fell over node limit: fall through to estimate for this column
+      if(!heuristic)heuristic=searchIterative(board,player,opts.depth||11,opts.nodeBudget||90000);
+    }
+    var hs=heuristic.scores[c];
+    results.push({col:c,legal:true,score:hs,outcome:hs>5000?'win':hs<-5000?'loss':hs>0?'advantage':hs<0?'disadvantage':'draw',
+      plies:null,exact:false});
+  }
+  var legal=results.filter(function(r){return r.legal;});
+  var bestScore=Math.max.apply(null,legal.map(function(r){return r.score;}));
+  results.forEach(function(r){r.best=r.legal&&r.score===bestScore;});
+  return results;
+}
+function solve(board,player,opts){
+  opts=opts||{};
+  var empties=ROWS*COLS-countStones(board);
+  if(winner(board))return {score:-(empties+1),outcome:'loss',plies:0,exact:true,bestColumns:[],nodes:0};
+  if(isFull(board))return {score:0,outcome:'draw',plies:0,exact:true,bestColumns:[],nodes:0};
+  var cols=columnScores(board,player,opts);
+  var legal=cols.filter(function(r){return r.legal;});
+  var best=Math.max.apply(null,legal.map(function(r){return r.score;}));
+  var bestCols=legal.filter(function(r){return r.score===best;});
+  var allExact=legal.every(function(r){return r.exact;});
+  var oc=allExact?scoreToOutcome(best,empties):{outcome:bestCols[0].outcome,plies:null};
+  return {score:best,outcome:oc.outcome,plies:oc.plies,exact:allExact,
+    bestColumns:bestCols.map(function(r){return r.col;}),columns:cols,
+    nodes:legal.reduce(function(a,r){return a+(r.nodes||0);},0)};
+}
+function chooseAiMove(board,player,difficulty){
+  var cfg=DIFF[difficulty]||DIFF.medium;
+  var legal=legalColumns(board);
+  if(!legal.length)return null;
+  if(cfg.blunder>0&&rng()<cfg.blunder)
+    return legal[Math.floor(rng()*legal.length)];
+  var empties=ROWS*COLS-countStones(board);
+  if(empties<=EXACT_EMPTY_LIMIT){
+    var solved=solve(board,player);
+    if(solved.exact&&solved.bestColumns.length)return solved.bestColumns[0];
+  }
+  return searchIterative(board,player,cfg.depth,cfg.nodeBudget).bestCol;
+}
+
+// ---- Game state ----
+var game;
+function newGame(){
+  game={board:emptyBoard(),turn:P1,mode:game?game.mode:'play',
+    difficulty:(document.getElementById('difficulty')||{}).value||'medium',
+    history:[],over:false,winner:0,winCells:[],lastMove:null,analysis:null,
+    message:''};
+  game.message=game.mode==='play'?'你的回合，點選欄位落子。':'分析模式：輪流點選欄位擺棋，逐欄分數即時更新。';
+  refreshAnalysis();
+  render();
+  return game;
+}
+function refreshAnalysis(){
+  if(game.over){game.analysis=null;return;}
+  game.analysis=columnScores(game.board,game.turn,{depth:10,nodeBudget:50000});
+}
+function afterMove(col,player){
+  game.history.push(col);
+  game.lastMove=col;
+  var w=winningCells(game.board);
+  if(w){
+    game.over=true;game.winner=w.player;game.winCells=w.cells;
+    game.message=(game.mode==='play'?(w.player===P1?'🎉 你獲勝！':'🤖 AI 獲勝！'):
+      (w.player===P1?'🔴 先手獲勝！':'🟡 後手獲勝！'));
+  }else if(isFull(game.board)){
+    game.over=true;game.winner=0;game.message='棋盤填滿，平手 🤝';
+  }else{
+    game.turn=opponent(player);
+    var t=threats(game.board,game.turn);
+    game.message=(game.mode==='play'?(game.turn===P1?'你的回合。':'AI 思考中…'):
+      (game.turn===P1?'🔴 先手回合。':'🟡 後手回合。'));
+    if(t.winning.length)game.message+=' 有立即獲勝欄：'+t.winning.map(function(c){return c+1;}).join('、')+'！';
+    else if(t.doubleThreat)game.message+=' ⚠️ 對手雙重威脅，無解！';
+    else if(t.mustBlock.length)game.message+=' ⚠️ 必須阻擋第 '+(t.mustBlock[0]+1)+' 欄！';
+  }
+  refreshAnalysis();
+  render();
+}
+function playerDrop(col){
+  if(game.over)return false;
+  if(game.mode==='play'&&game.turn!==P1)return false;
+  var nb=drop(game.board,col,game.turn);
+  if(!nb)return false;
+  var player=game.turn;
+  game.board=nb;
+  afterMove(col,player);
+  if(game.mode==='play'&&!game.over&&game.turn===P2)setTimeout(aiTurn,420);
+  return true;
+}
+function aiTurn(){
+  if(game.over||game.mode!=='play'||game.turn!==P2)return false;
+  var col=chooseAiMove(game.board,P2,game.difficulty);
+  if(col==null)return false;
+  game.board=drop(game.board,col,P2);
+  afterMove(col,P2);
+  return true;
+}
+function undo(){
+  if(!game.history.length)return false;
+  var steps=game.mode==='play'?(game.history.length>=2?2:1):1;
+  var moves=game.history.slice(0,game.history.length-steps);
+  var board=boardFromMoves(moves);
+  game.board=board;game.history=moves;
+  game.turn=moves.length%2===0?P1:P2;
+  game.over=false;game.winner=0;game.winCells=[];
+  game.lastMove=moves.length?moves[moves.length-1]:null;
+  game.message='已悔棋。'+(game.mode==='play'?'你的回合。':(game.turn===P1?'🔴 先手回合。':'🟡 後手回合。'));
+  refreshAnalysis();render();
+  return true;
+}
+function setMode(mode){
+  game.mode=mode;
+  document.getElementById('modePlay').classList.toggle('active',mode==='play');
+  document.getElementById('modeAnalysis').classList.toggle('active',mode==='analysis');
+  newGame();
+}
+function setDifficulty(d){if(DIFF[d]){game.difficulty=d;var el=document.getElementById('difficulty');if(el)el.value=d;}}
+function importMoves(str){
+  var moves=parseMoveString(str);
+  if(!moves)return false;
+  // Validate: no drops after game end, columns not overfull.
+  var board=emptyBoard(),player=P1;
+  for(var i=0;i<moves.length;i++){
+    if(winner(board)||isFull(board))return false;
+    var nb=drop(board,moves[i],player);
+    if(!nb)return false;
+    board=nb;player=opponent(player);
+  }
+  game.board=board;game.history=moves.slice();game.turn=player;
+  game.over=false;game.winner=0;game.winCells=[];game.lastMove=moves[moves.length-1];
+  var w=winningCells(board);
+  if(w){game.over=true;game.winner=w.player;game.winCells=w.cells;game.message='匯入完成：'+(w.player===P1?'🔴 先手':'🟡 後手')+'已獲勝。';}
+  else if(isFull(board)){game.over=true;game.message='匯入完成：平手。';}
+  else game.message='匯入完成，共 '+moves.length+' 步，輪到'+(player===P1?'🔴 先手':'🟡 後手')+'。';
+  refreshAnalysis();render();
+  if(game.mode==='play'&&!game.over&&game.turn===P2)setTimeout(aiTurn,420);
+  return true;
+}
+
+// ---- Rendering ----
+function scoreLabel(r){
+  if(!r.legal)return '滿';
+  var star=r.best?'★':'';
+  if(r.exact){
+    if(r.outcome==='win')return star+'勝<br>'+r.plies+' 步';
+    if(r.outcome==='loss')return '敗<br>'+r.plies+' 步';
+    return star+'和棋';
+  }
+  var s=r.score;
+  var txt=s>5000?'估勝':s<-5000?'估敗':(s>0?'+':'')+s;
+  return star+txt+'<br>估計';
+}
+function render(){
+  var boardEl=document.getElementById('board');
+  if(!boardEl)return;
+  var winSet={};
+  game.winCells.forEach(function(p){winSet[p[0]+','+p[1]]=true;});
+  var lastRow=game.lastMove!=null?dropRow(game.board,game.lastMove)+1:-1;
+  var html='';
+  for(var r=0;r<ROWS;r++)for(var c=0;c<COLS;c++){
+    var v=game.board[r][c];
+    var cls='cell'+(v?' p'+v:'')+(winSet[r+','+c]?' win-cell':'')+
+      ((c===game.lastMove&&r===lastRow)?' last':'');
+    html+='<div class="'+cls+'" aria-label="第 '+(c+1)+' 欄第 '+(r+1)+' 列'+(v?(v===P1?' 紅棋':' 黃棋'):' 空')+'"></div>';
+  }
+  boardEl.innerHTML=html;
+  var t=game.over?{winning:[],mustBlock:[]}:threats(game.board,game.turn);
+  var btns='';
+  for(var c2=0;c2<COLS;c2++){
+    var cls2=t.winning.indexOf(c2)>=0?'winning':(t.mustBlock.indexOf(c2)>=0?'threat':'');
+    btns+='<button type="button" class="'+cls2+'" data-col="'+c2+'" '+
+      (game.board[0][c2]!==0||game.over?'disabled':'')+' aria-label="落子第 '+(c2+1)+' 欄">▼ '+(c2+1)+'</button>';
+  }
+  document.getElementById('colBtns').innerHTML=btns;
+  document.querySelectorAll('[data-col]').forEach(function(el){
+    el.addEventListener('click',function(){playerDrop(+el.dataset.col);});
+  });
+  var scoresEl=document.getElementById('colScores');
+  if(game.analysis){
+    var maxAbs=Math.max.apply(null,game.analysis.filter(function(r){return r.legal;})
+      .map(function(r){return Math.abs(r.score);}).concat([1]));
+    scoresEl.innerHTML=game.analysis.map(function(r){
+      var cls=!r.legal?'':r.outcome==='win'||r.outcome==='advantage'?'win':
+        r.outcome==='loss'||r.outcome==='disadvantage'?'loss':'draw';
+      var pct=r.legal?Math.round(Math.abs(r.score)/maxAbs*100):0;
+      return '<div class="col-score '+cls+(r.best?' best':'')+'">'+scoreLabel(r)+
+        '<span class="bar"><i style="width:'+pct+'%"></i></span></div>';
+    }).join('');
+    var empties=ROWS*COLS-countStones(game.board);
+    var exact=game.analysis.every(function(r){return !r.legal||r.exact;});
+    var best=game.analysis.filter(function(r){return r.best;}).map(function(r){return r.col+1;}).join('、');
+    document.getElementById('analysisText').textContent=
+      '空格 '+empties+'；目前分數為'+(exact?'完美解（完整搜尋證明）':'深度搜尋估計（空格 ≤ '+EXACT_EMPTY_LIMIT+' 後自動切換完美解）')+
+      '；最佳欄：'+best+'。分數以當前玩家角度計算。';
+  }else{
+    scoresEl.innerHTML='';
+    document.getElementById('analysisText').textContent='';
+  }
+  document.getElementById('status').textContent=game.message;
+  document.getElementById('undo').disabled=!game.history.length;
+  document.getElementById('history').innerHTML=game.history.map(function(col,i){
+    return '<li>'+(i%2===0?'🔴':'🟡')+' '+(col+1)+'</li>';
+  }).join('')||'<li>尚無著法</li>';
+}
+document.getElementById('newGame').addEventListener('click',newGame);
+document.getElementById('undo').addEventListener('click',undo);
+document.getElementById('analyze').addEventListener('click',function(){refreshAnalysis();render();});
+document.getElementById('modePlay').addEventListener('click',function(){setMode('play');});
+document.getElementById('modeAnalysis').addEventListener('click',function(){setMode('analysis');});
+document.getElementById('difficulty').addEventListener('change',function(e){game.difficulty=e.target.value;});
+document.getElementById('importBtn').addEventListener('click',function(){
+  var v=document.getElementById('importMoves').value;
+  if(!importMoves(v)){game.message='⚠️ 棋譜無效（欄位需為 1–7、不可超出棋盤或在終局後繼續）。';render();}
+});
+newGame();
+
+window.__app={
+  ROWS:ROWS,COLS:COLS,P1:P1,P2:P2,ORDER:ORDER,DIFF:DIFF,
+  EXACT_EMPTY_LIMIT:EXACT_EMPTY_LIMIT,
+  emptyBoard:emptyBoard,cloneBoard:cloneBoard,legalColumns:legalColumns,
+  dropRow:dropRow,drop:drop,countStones:countStones,winner:winner,
+  winningCells:winningCells,isFull:isFull,boardFromMoves:boardFromMoves,
+  parseMoveString:parseMoveString,winningMoves:winningMoves,threats:threats,
+  toBitboard:toBitboard,bbHasWon:bbHasWon,solveExact:solveExact,
+  scoreToOutcome:scoreToOutcome,evaluate:evaluate,searchDepth:searchDepth,
+  columnScores:columnScores,solve:solve,chooseAiMove:chooseAiMove,searchIterative:searchIterative,
+  newGame:newGame,playerDrop:playerDrop,aiTurn:aiTurn,undo:undo,
+  setMode:setMode,setDifficulty:setDifficulty,importMoves:importMoves,
+  getGame:function(){return game;},
+  setRandom:function(fn){rng=fn||Math.random;}
+};
+})();
+</script>
+</body>
+</html>
